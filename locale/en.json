@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Kimi workspace",
+    "description": "Adds a permanent \u201cKimi workspace\u201d row to the left Sidebar (moon icon, beside Plugins); selecting it shows the full workspace in the main column: saved conversations, streaming answers, API-key setup, and a two-way handoff with the running DSH agent. Paste a Moonshot API key once in the workspace. Each answer has \u201cHand to DSH\u201d, which queues the answer as your next message to the running DSH agent; the \u201cInclude DSH session\u201d toggle sends the latest session as context, and the agent can call Kimi through the kimi_ask tool (those exchanges are recorded in the \u201c\u4e0e DSH \u534f\u4f5c\u201d conversation). Requests go to the configured Moonshot endpoint with your key; conversations and the key are stored in ~/.dsh/kimi-workspace/state.json on this machine, with the key in plain text and clearable from the workspace settings. Turning the plugin off removes the sidebar row, the panel, and the tool."
+  }
+}

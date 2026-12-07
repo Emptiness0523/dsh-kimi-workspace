@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Kimi 工作区",
+    "description": "在左侧边栏增加一个常驻的「Kimi 工作区」入口（月亮图标，与 Plugins 同级），点开后中间面板显示完整工作区：对话列表、流式回答、API Key 设置，并与运行中的 DSH 智能体双向交接。首次打开在工作区里填一次 Moonshot API Key。每条 Kimi 回答都有「交给 DSH」，会把回答作为你的下一条用户消息排给当前智能体继续执行；「带上 DSH 会话」开关会把最近会话作为上下文发给 Kimi；智能体也能通过 kimi_ask 工具调用 Kimi，这些往来会记录在「与 DSH 协作」对话里。请求带着你的 Key 发往配置的 Moonshot 接口；对话与 Key 保存在本机 ~/.dsh/kimi-workspace/state.json（Key 为明文，设置里可清除）。关闭插件会移除入口、面板和该工具。"
+  }
+}

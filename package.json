@@ -1,0 +1,53 @@
+{
+  "name": "dsh-kimi-workspace",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A Kimi (Moonshot) workspace in the DSH left Sidebar: a labeled navigation row opens a full workspace page with saved conversations, streaming chat, and a two-way handoff with the running DSH agent.",
+  "license": "MIT",
+  "author": "Emptiness0523",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Emptiness0523/dsh-kimi-workspace.git"
+  },
+  "homepage": "https://github.com/Emptiness0523/dsh-kimi-workspace#readme",
+  "bugs": {
+    "url": "https://github.com/Emptiness0523/dsh-kimi-workspace/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "kimi",
+    "moonshot",
+    "deepseek-harness",
+    "workspace",
+    "desktop"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}
