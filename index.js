@@ -224,28 +224,64 @@ export function apply(ctx, config = {}) {
     conversation.updatedAt = Date.now()
   }
 
-  /** Latest text of a live DSH session, as context for Kimi. */
-  function sessionBrief(sessionId, limit = 16) {
-    const sessions = ctx.get('sessions')
-    const session = sessions?.get?.(sessionId)
-    if (session === undefined || session === null) return { text: '', count: 0 }
-    let messages
-    try {
-      messages = session.deriveMessages()
-    } catch {
-      return { text: '', count: 0 }
-    }
+  /**
+   * Latest text of one DSH session as context for Kimi. Live sessions come
+   * from the in-memory store; archived or unopened sessions are read from the
+   * session-query corpus (persisted logs) instead.
+   */
+  async function sessionBrief(sessionId, limit = 16) {
     const lines = []
-    for (const message of messages) {
-      if (message.role !== 'user' && message.role !== 'assistant') continue
-      const raw = contentText(message.content)
+    const push = (role, content) => {
+      const raw = contentText(content)
       // Harness reminders are UI metadata, not conversation: keep them out of the prompt.
       const text = raw.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim()
-      if (text === '') continue
-      lines.push(`${message.role === 'user' ? '用户' : '助手'}：${text.slice(0, 1400)}`)
+      if (text === '') return
+      lines.push(`${role === 'user' ? '用户' : '助手'}：${text.slice(0, 1400)}`)
+    }
+    const live = ctx.get('sessions')?.get?.(sessionId)
+    if (live !== undefined && live !== null) {
+      try {
+        for (const message of live.deriveMessages()) {
+          if (message.role === 'user' || message.role === 'assistant') push(message.role, message.content)
+        }
+      } catch {
+        /* fall through to the query service */
+      }
+    }
+    if (lines.length === 0) {
+      const query = ctx.get('sessionQuery')
+      if (query !== undefined && typeof query.readSurface === 'function') {
+        try {
+          const surface = await query.readSurface(sessionId)
+          for (const event of surface.events ?? []) {
+            if (event.type === 'user/message') push('user', event.data?.content)
+            else if (event.type === 'assistant/message') push('assistant', event.data?.message?.content)
+          }
+        } catch {
+          /* an unknown or unreadable session yields an empty brief */
+        }
+      }
     }
     const tail = lines.slice(-limit)
     return { text: tail.join('\n\n').slice(0, 14000), count: tail.length }
+  }
+
+  /** Read log-backed titles for the given sessions; titles are cosmetic. */
+  async function sessionTitles(ids) {
+    const titles = new Map()
+    const query = ctx.get('sessionQuery')
+    if (query === undefined || typeof query.readTitleSnapshots !== 'function' || ids.length === 0) return titles
+    try {
+      const results = await query.readTitleSnapshots(ids)
+      for (const result of results) {
+        if (result?.status === 'fulfilled' && result.value?.title?.title) {
+          titles.set(result.sessionId, result.value.title.title)
+        }
+      }
+    } catch {
+      /* a missing title only degrades the picker label */
+    }
+    return titles
   }
 
   function contentText(content) {
@@ -504,7 +540,7 @@ export function apply(ctx, config = {}) {
       ? catalog.models[0].id
       : requested
     const useContext = body.useContext === true
-    const brief = useContext && typeof body.sessionId === 'string' ? sessionBrief(body.sessionId) : { text: '', count: 0 }
+    const brief = useContext && typeof body.sessionId === 'string' ? await sessionBrief(body.sessionId) : { text: '', count: 0 }
 
     appendMessage(conversation, { role: 'user', text, source: 'user', model: chosen })
     save()
@@ -750,9 +786,43 @@ export function apply(ctx, config = {}) {
         return sendJson(res, 200, { ok: true, activeId: state.activeId, conversations: summaries() })
       }
       if (pathname === `${PREFIX}/chat` && req.method === 'POST') return await handleChat(req, res)
+      if (pathname === `${PREFIX}/sessions` && req.method === 'GET') {
+        const url = new URL(req.url ?? '/', 'http://local')
+        const query = (url.searchParams.get('query') ?? '').trim().toLowerCase()
+        const limit = Math.min(50, Math.max(1, Number(url.searchParams.get('limit') ?? 20) || 20))
+        const queryService = ctx.get('sessionQuery')
+        let records = []
+        if (queryService !== undefined && typeof queryService.listSessions === 'function') {
+          records = await queryService.listSessions()
+        } else {
+          const live = ctx.get('sessions')
+          records = (live?.list?.() ?? []).map(session => ({ header: session.header, live: true, persisted: false }))
+        }
+        const ordered = records
+          .filter(record => record.header.origin !== 'subagent')
+          .map(record => ({
+            id: record.header.id,
+            cwd: record.header.cwd ?? '',
+            createdAt: record.header.createdAt,
+            live: record.live === true,
+            persisted: record.persisted !== false,
+          }))
+          .sort((left, right) => right.createdAt - left.createdAt)
+        // Bound title folding on large corpora: recent sessions only.
+        const candidates = query === '' ? ordered.slice(0, limit) : ordered.slice(0, 80)
+        const titles = await sessionTitles(candidates.map(item => item.id))
+        const items = candidates
+          .map(item => ({ ...item, title: titles.get(item.id) ?? '' }))
+          .filter(item => query === ''
+            || item.title.toLowerCase().includes(query)
+            || item.id.toLowerCase().includes(query)
+            || item.cwd.toLowerCase().includes(query))
+          .slice(0, limit)
+        return sendJson(res, 200, { sessions: items })
+      }
       if (pathname === `${PREFIX}/session-context` && req.method === 'GET') {
         const sessionId = new URL(req.url ?? '/', 'http://local').searchParams.get('sessionId') ?? ''
-        const brief = sessionBrief(sessionId)
+        const brief = await sessionBrief(sessionId)
         return sendJson(res, 200, { text: brief.text, count: brief.count, sessionId })
       }
       if (pathname === `${PREFIX}/handoff` && req.method === 'POST') {

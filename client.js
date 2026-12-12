@@ -49,6 +49,15 @@ window.__ModuleLoader__.load({
       'chat.contextOff': '不带上下文',
       'chat.contextCount': '已连接当前会话（{count} 条记录）',
       'chat.contextEmpty': '当前会话还没有可带的内容',
+      'chat.pick': '选择',
+      'picker.title': '选择要带上的 DSH 会话',
+      'picker.search': '搜索标题、目录或会话 ID',
+      'picker.hint': 'Kimi 会读取该会话最近的消息作为上下文，不会修改它。',
+      'picker.current': '当前会话',
+      'picker.empty': '没有找到会话',
+      'picker.loading': '加载中…',
+      'picker.live': '进行中',
+      'picker.close': '关闭',
       'chat.noSession': '未连接 DSH 会话：先在 DSH 主界面打开一个会话。',
       'chat.emptyTitle': 'Kimi 工作区',
       'chat.emptyHint': '和 Kimi 讨论，然后把满意的回答一键交给 DSH 智能体继续执行。',
@@ -142,6 +151,15 @@ window.__ModuleLoader__.load({
       'chat.contextOff': 'No context',
       'chat.contextCount': 'Current session attached ({count} entries)',
       'chat.contextEmpty': 'Nothing to attach from this session yet',
+      'chat.pick': 'Choose',
+      'picker.title': 'Choose a DSH session to include',
+      'picker.search': 'Search title, directory, or session id',
+      'picker.hint': 'Kimi reads the latest messages of that session as context; it never modifies it.',
+      'picker.current': 'Current session',
+      'picker.empty': 'No sessions found',
+      'picker.loading': 'Loading…',
+      'picker.live': 'live',
+      'picker.close': 'Close',
       'chat.noSession': 'No DSH session attached: open a session in the DSH main window first.',
       'chat.emptyTitle': 'Kimi workspace',
       'chat.emptyHint': 'Talk with Kimi, then hand a good answer to the DSH agent to carry out.',
@@ -231,6 +249,8 @@ window.__ModuleLoader__.load({
      */
     const store = {
       sessionId: '',
+      /** Explicit context choice for "带上 DSH 会话"; empty id follows the current Session. */
+      context: { id: '', title: '' },
       listeners: new Set(),
       subscribe(listener) {
         this.listeners.add(listener)
@@ -242,6 +262,10 @@ window.__ModuleLoader__.load({
       setSession(sessionId) {
         if (typeof sessionId !== 'string' || sessionId === '' || sessionId === this.sessionId) return
         this.sessionId = sessionId
+        this.emit()
+      },
+      setContext(context) {
+        this.context = { id: context?.id ?? '', title: context?.title ?? '' }
         this.emit()
       },
     }
@@ -646,6 +670,11 @@ window.__ModuleLoader__.load({
       const [remotePending, setRemotePending] = useState(runtime.pending !== null)
       const [queued, setQueued] = useState(runtime.queue.slice())
       const [paused, setPaused] = useState(runtime.paused)
+      const [contextTarget, setContextTarget] = useState(store.context)
+      const [pickerOpen, setPickerOpen] = useState(false)
+      const [pickerQuery, setPickerQuery] = useState('')
+      const [pickerItems, setPickerItems] = useState([])
+      const [pickerLoading, setPickerLoading] = useState(false)
       const abortRef = useRef(null)
       const scrollRef = useRef(null)
       const loadingRef = useRef(false)
@@ -654,6 +683,7 @@ window.__ModuleLoader__.load({
       const instanceRef = useRef(0)
       if (instanceRef.current === 0) instanceRef.current = ++instanceSeq
       const mountedRef = useRef(true)
+      const contextSessionId = contextTarget.id !== '' ? contextTarget.id : store.sessionId
 
       useEffect(() => store.subscribe(force), [])
 
@@ -669,13 +699,12 @@ window.__ModuleLoader__.load({
       }
 
       const loadContextCount = async () => {
-        const sessionId = store.sessionId
-        if (sessionId === '') {
+        if (contextSessionId === '') {
           setContextCount(null)
           return
         }
         try {
-          const payload = await apiGet(`/session-context?sessionId=${encodeURIComponent(sessionId)}`)
+          const payload = await apiGet(`/session-context?sessionId=${encodeURIComponent(contextSessionId)}`)
           setContextCount(payload.count)
         } catch {
           setContextCount(null)
@@ -770,7 +799,7 @@ window.__ModuleLoader__.load({
           window.removeEventListener('focus', onFocus)
           document.removeEventListener('visibilitychange', onVisibility)
         }
-      }, [store.sessionId])
+      }, [store.sessionId, contextTarget.id])
 
       useEffect(() => {
         const node = scrollRef.current
@@ -783,6 +812,37 @@ window.__ModuleLoader__.load({
         const timer = window.setTimeout(() => setNotice(''), 4200)
         return () => window.clearTimeout(timer)
       }, [notice])
+
+      // Session picker: query the DSH corpus (live + archived) on demand.
+      useEffect(() => {
+        if (!pickerOpen) return undefined
+        let cancelled = false
+        const timer = window.setTimeout(async () => {
+          setPickerLoading(true)
+          try {
+            const payload = await apiGet(`/sessions?query=${encodeURIComponent(pickerQuery)}&limit=40`)
+            if (!cancelled) setPickerItems(Array.isArray(payload.sessions) ? payload.sessions : [])
+          } catch {
+            if (!cancelled) setPickerItems([])
+          } finally {
+            if (!cancelled) setPickerLoading(false)
+          }
+        }, 180)
+        return () => {
+          cancelled = true
+          window.clearTimeout(timer)
+        }
+      }, [pickerOpen, pickerQuery])
+
+      const pickContext = item => {
+        const next = item === null
+          ? { id: '', title: '' }
+          : { id: item.id, title: typeof item.title === 'string' && item.title !== '' ? item.title : item.id.slice(-8) }
+        store.setContext(next)
+        setContextTarget(next)
+        setPickerOpen(false)
+        setPickerQuery('')
+      }
 
       const saveModel = async nextModel => {
         setModel(nextModel)
@@ -822,7 +882,7 @@ window.__ModuleLoader__.load({
               text,
               model,
               useContext: snapshot !== null && snapshot.useContext === true,
-              sessionId: store.sessionId,
+              sessionId: contextSessionId,
             }),
           })
           if (!response.ok) {
@@ -1149,7 +1209,7 @@ window.__ModuleLoader__.load({
                               type: 'button',
                               className: `kw-context${contextEnabled ? ' is-on' : ''}`,
                               'aria-pressed': contextEnabled,
-                              title: store.sessionId === '' ? t('chat.noSession') : t('chat.contextCount', { count: contextCount === null ? 0 : contextCount }),
+                              title: contextSessionId === '' ? t('chat.noSession') : t('chat.contextCount', { count: contextCount === null ? 0 : contextCount }),
                               onClick: async () => {
                                 if (snapshot === null) return
                                 const next = !contextEnabled
@@ -1162,14 +1222,22 @@ window.__ModuleLoader__.load({
                                 }
                               },
                             }, h('span', { className: 'kw-dot' }), contextEnabled ? t('chat.contextOn') : t('chat.contextOff')),
+                            contextEnabled
+                              ? h('button', {
+                                  type: 'button',
+                                  className: 'kw-ghost kw-pick',
+                                  title: t('picker.title'),
+                                  onClick: () => setPickerOpen(true),
+                                }, t('chat.pick'))
+                              : null,
                             h('span', { className: 'kw-context-meta' },
-                              store.sessionId === ''
+                              contextSessionId === ''
                                 ? t('chat.noSession')
                                 : contextCount === null
-                                  ? t('status.session', { id: store.sessionId.slice(-6) })
+                                  ? (contextTarget.id !== '' ? contextTarget.title : t('status.session', { id: contextSessionId.slice(-6) }))
                                   : contextCount === 0
                                     ? t('chat.contextEmpty')
-                                    : t('chat.contextCount', { count: contextCount })),
+                                    : `${contextTarget.id !== '' ? `${contextTarget.title} · ` : ''}${t('chat.contextCount', { count: contextCount })}`),
                             h('span', { className: 'kw-spacer' }),
                             sending
                               ? h(React.Fragment, null,
@@ -1194,7 +1262,52 @@ window.__ModuleLoader__.load({
           h('span', { className: 'kw-status-sep' }),
           h('span', null, snapshot === null ? '' : t('status.models', { count: snapshot.models.length })),
           h('span', { className: 'kw-spacer' }),
-          h('span', null, store.sessionId === '' ? t('status.noSession') : t('status.session', { id: store.sessionId.slice(-6) }))))
+          h('span', null, store.sessionId === '' ? t('status.noSession') : t('status.session', { id: store.sessionId.slice(-6) }))),
+        pickerOpen
+          ? h('div', {
+              className: 'kw-picker-overlay',
+              onPointerDown: event => { if (event.target === event.currentTarget) setPickerOpen(false) },
+            },
+            h('div', { className: 'kw-picker', role: 'dialog', 'aria-label': t('picker.title') },
+              h('div', { className: 'kw-picker-head' },
+                h('strong', null, t('picker.title')),
+                h('button', {
+                  type: 'button',
+                  className: 'kw-ghost kw-picker-close',
+                  'aria-label': t('picker.close'),
+                  onClick: () => setPickerOpen(false),
+                }, '×')),
+              h('input', {
+                className: 'kw-picker-search',
+                autoFocus: true,
+                value: pickerQuery,
+                placeholder: t('picker.search'),
+                'aria-label': t('picker.search'),
+                onChange: event => setPickerQuery(event.target.value),
+              }),
+              h('p', { className: 'kw-picker-hint' }, t('picker.hint')),
+              h('div', { className: 'kw-picker-list' },
+                h('button', {
+                  type: 'button',
+                  className: `kw-picker-item${contextTarget.id === '' ? ' is-active' : ''}`,
+                  onClick: () => pickContext(null),
+                },
+                h('span', { className: 'kw-picker-title' }, t('picker.current')),
+                h('span', { className: 'kw-picker-sub' }, store.sessionId === '' ? '—' : store.sessionId.slice(-8))),
+                pickerLoading
+                  ? h('p', { className: 'kw-picker-empty' }, t('picker.loading'))
+                  : pickerItems.length === 0
+                    ? h('p', { className: 'kw-picker-empty' }, t('picker.empty'))
+                    : pickerItems.map(item => h('button', {
+                        key: item.id,
+                        type: 'button',
+                        className: `kw-picker-item${contextTarget.id === item.id ? ' is-active' : ''}`,
+                        onClick: () => pickContext(item),
+                      },
+                      h('span', { className: 'kw-picker-title' }, item.title !== '' ? item.title : item.id.slice(-8)),
+                      h('span', { className: 'kw-picker-sub' }, `${item.id.slice(-8)}${item.cwd ? ` · ${item.cwd}` : ''}`),
+                      item.live ? h('span', { className: 'kw-picker-live' }, t('picker.live')) : null)))))
+          : null)
     }
 
     /** Left-sidebar icon: the shell draws the labeled navigation row around it. */
@@ -1364,6 +1477,28 @@ window.__ModuleLoader__.load({
 .kw-queue-action{flex:none;height:20px;padding:0 7px;border-radius:6px;cursor:pointer;font:inherit;font-size:10px;
   border:1px solid var(--dsw-alias-border-l1,rgba(255,255,255,.12));background:transparent;color:var(--dsw-alias-label-secondary,#b6b6bd)}
 .kw-queue-action:hover{color:var(--dsw-alias-label-primary,#eee);background:color-mix(in srgb,var(--dsw-alias-label-primary,#eee) 8%,transparent)}
+.kw-picker-overlay{position:fixed;inset:0;z-index:90;display:flex;align-items:center;justify-content:center;padding:24px;
+  background:color-mix(in srgb,#000 38%,transparent)}
+.kw-picker{display:flex;flex-direction:column;gap:10px;width:min(460px,100%);max-height:min(560px,80vh);padding:16px;border-radius:14px;
+  border:1px solid var(--dsw-alias-border-l2,rgba(255,255,255,.16));
+  background:var(--dsw-alias-bg-overlay,#1f1f26);color:var(--dsw-alias-label-primary,#eee);
+  box-shadow:0 24px 64px rgba(0,0,0,.42)}
+.kw-picker-head{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:13px}
+.kw-picker-close{width:24px;height:24px;padding:0;font-size:14px}
+.kw-picker-search{height:32px;padding:0 10px;border-radius:8px;font:inherit;font-size:12px;
+  background:color-mix(in srgb,var(--dsw-alias-bg-base,#141419) 70%,transparent);color:var(--dsw-alias-label-primary,#eee);
+  border:1px solid var(--dsw-alias-border-l2,rgba(255,255,255,.14))}
+.kw-picker-search:focus{outline:none;border-color:color-mix(in srgb,var(--dsw-alias-brand-primary,#7c8cf8) 60%,transparent)}
+.kw-picker-hint{margin:0;font-size:10.5px;line-height:1.45;color:var(--dsw-alias-label-secondary,#8f8f99)}
+.kw-picker-list{display:flex;flex-direction:column;gap:2px;min-height:0;overflow:auto;padding-right:2px}
+.kw-picker-item{display:flex;flex-direction:column;gap:1px;align-items:flex-start;position:relative;padding:7px 9px;border:0;border-radius:8px;
+  background:transparent;color:inherit;text-align:left;cursor:pointer;font:inherit}
+.kw-picker-item:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary,#eee) 7%,transparent)}
+.kw-picker-item.is-active{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#7c8cf8) 15%,transparent)}
+.kw-picker-title{font-size:12px;font-weight:600;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kw-picker-sub{font-size:10.5px;color:var(--dsw-alias-label-secondary,#9a9aa4);max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kw-picker-live{position:absolute;right:9px;top:9px;font-size:9.5px;color:var(--dsw-alias-state-success-primary,#3fb950)}
+.kw-picker-empty{margin:6px 2px;font-size:11.5px;color:var(--dsw-alias-label-secondary,#9a9aa4)}
 .kw-composer-box{max-width:760px;margin:0 auto;border:1px solid var(--dsw-alias-border-l2,rgba(255,255,255,.14));border-radius:14px;
   background:color-mix(in srgb,var(--dsw-alias-bg-layer-2,#232329) 58%,transparent);
   backdrop-filter:blur(14px) saturate(1.1);-webkit-backdrop-filter:blur(14px) saturate(1.1);
