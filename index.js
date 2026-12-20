@@ -20,6 +20,16 @@ const DEFAULT_MODEL = 'kimi-k3.1-pro'
 const MAX_CONVERSATIONS = 60
 const MAX_MESSAGES = 240
 const MAX_TEXT = 60_000
+const MAX_UPLOAD_BYTES = 40 * 1024 * 1024
+const MAX_EXTRACT_CHARS = 120_000
+const MAX_ATTACHMENTS = 8
+const MAX_UPLOADS_KEPT = 40
+const MAX_CONTEXT_DOCS = 4
+const MAX_CONTEXT_DOCS_CHARS = 160_000
+const IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/bmp', 'image/heic', 'image/heif'])
+const IMAGE_EXTENSIONS = /\.(png|jpe?g|gif|webp|bmp|heic|heif)$/i
+const TEXT_EXTENSIONS = /\.(txt|md|markdown|csv|tsv|json|jsonl|log|yaml|yml|ini|conf|toml|xml|html?|css|js|mjs|cjs|ts|tsx|jsx|py|go|rs|h|hh|hpp|c|cc|cpp|cxx|cs|java|kt|kts|swift|rb|php|sh|bash|zsh|ps1|bat|cmd|sql|vue|svelte|lua|r|dart|scala|groovy|gradle|properties|env|gitignore)$/i
+const DOC_EXTENSIONS = /\.(pdf|docx?|xlsx?|pptx?|dot|epub|mobi)$/i
 const MODELS_TTL_MS = 10 * 60 * 1000
 
 /** Catalog shown before the first successful `/models` read. */
@@ -58,6 +68,8 @@ export function apply(ctx, config = {}) {
   const state = loadState()
   /** Last `/models` answer, keyed by endpoint + key so a key change refreshes. */
   let modelsCache = { at: 0, key: '', models: [], error: '' }
+  /** Files uploaded from the composer, keyed by a short-lived upload id. */
+  const uploads = new Map()
 
   /** Resolve the effective API key: row config, launch environment, then saved key. */
   function apiKey() {
@@ -149,6 +161,7 @@ export function apply(ctx, config = {}) {
           model: typeof message.model === 'string' ? message.model : '',
           source: typeof message.source === 'string' ? message.source : '',
           error: message.error === true,
+          attachments: normalizeAttachments(message.attachments),
         }))
         .slice(-MAX_MESSAGES)
       : []
@@ -179,7 +192,11 @@ export function apply(ctx, config = {}) {
     for (let index = conversation.messages.length - 1; index >= 0; index -= 1) {
       const message = conversation.messages[index]
       if (message.role === 'note') continue
-      return message.text.replace(/\s+/g, ' ').slice(0, 80)
+      if (message.text.trim() !== '') return message.text.replace(/\s+/g, ' ').slice(0, 80)
+      if (Array.isArray(message.attachments) && message.attachments.length > 0) {
+        return `[文件] ${message.attachments.map(attachment => attachment.name).join('、')}`.slice(0, 80)
+      }
+      return ''
     }
     return ''
   }
@@ -213,12 +230,14 @@ export function apply(ctx, config = {}) {
       model: message.model || '',
       source: message.source || '',
       error: message.error === true,
+      attachments: normalizeAttachments(message.attachments),
     })
     if (conversation.messages.length > MAX_MESSAGES) {
       conversation.messages.splice(0, conversation.messages.length - MAX_MESSAGES)
     }
     if (conversation.title === '新对话' && message.role === 'user') {
-      const title = message.text.replace(/\s+/g, ' ').trim().slice(0, 32)
+      const firstFile = Array.isArray(message.attachments) && message.attachments.length > 0 ? message.attachments[0].name : ''
+      const title = (message.text.replace(/\s+/g, ' ').trim() || firstFile).slice(0, 32)
       if (title !== '') conversation.title = title
     }
     conversation.updatedAt = Date.now()
@@ -293,6 +312,199 @@ export function apply(ctx, config = {}) {
       .trim()
   }
 
+  //#region attachments
+
+  /** Keep only well-formed attachment descriptors stored on a message. */
+  function normalizeAttachments(raw) {
+    if (!Array.isArray(raw)) return []
+    const out = []
+    for (const item of raw.slice(0, MAX_ATTACHMENTS)) {
+      if (typeof item !== 'object' || item === null) continue
+      if (item.kind !== 'image' && item.kind !== 'doc') continue
+      if (typeof item.name !== 'string' || item.name === '') continue
+      const record = {
+        id: typeof item.id === 'string' ? item.id : `att-${randomUUID()}`,
+        name: item.name.slice(0, 200),
+        mime: typeof item.mime === 'string' ? item.mime.slice(0, 100) : '',
+        size: typeof item.size === 'number' && Number.isFinite(item.size) ? item.size : 0,
+        kind: item.kind,
+      }
+      if (record.kind === 'image') {
+        if (typeof item.fileId !== 'string' || item.fileId === '') continue
+        record.fileId = item.fileId
+      } else {
+        record.text = typeof item.text === 'string' ? item.text.slice(0, MAX_EXTRACT_CHARS) : ''
+        record.chars = record.text.length
+        record.truncated = item.truncated === true
+      }
+      out.push(record)
+    }
+    return out
+  }
+
+  /** Client-facing descriptor: never ship extracted document text to the browser. */
+  function publicAttachment(attachment) {
+    const { text: _text, fileId: _fileId, ...rest } = attachment
+    return rest
+  }
+
+  /** Conversation payload for the browser: attachment text stays on the Host. */
+  function publicConversation(conversation) {
+    return {
+      ...conversation,
+      messages: conversation.messages.map(message => ({
+        ...message,
+        attachments: (message.attachments ?? []).map(publicAttachment),
+      })),
+    }
+  }
+
+  function recordUpload(attachment) {
+    uploads.set(attachment.uploadId, attachment)
+    while (uploads.size > MAX_UPLOADS_KEPT) {
+      const oldest = uploads.keys().next().value
+      if (oldest === undefined) break
+      uploads.delete(oldest)
+    }
+  }
+
+  /** Upload one file to the Moonshot Files API and return its file id. */
+  async function uploadKimiFile(key, bytes, name, mime, purpose) {
+    const form = new FormData()
+    form.append('purpose', purpose)
+    form.append('file', new Blob([bytes], { type: mime || 'application/octet-stream' }), name)
+    const response = await fetch(`${baseURL()}/files`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key}` },
+      body: form,
+      signal: AbortSignal.timeout(120_000),
+    })
+    const payload = await response.json().catch(() => null)
+    if (!response.ok) throw new Error(providerError(payload, response.status))
+    const id = payload !== null && typeof payload === 'object' && typeof payload.id === 'string' ? payload.id : ''
+    if (id === '') throw new Error('Kimi 文件上传没有返回文件 ID')
+    return id
+  }
+
+  /** Moonshot returns `{ content: "..." }` JSON for extracted documents; accept plain text too. */
+  function extractedText(raw) {
+    try {
+      const payload = JSON.parse(raw)
+      if (payload !== null && typeof payload === 'object' && typeof payload.content === 'string') return payload.content
+    } catch {
+      /* plain text response */
+    }
+    return raw
+  }
+
+  function clampExtracted(text) {
+    return {
+      text: text.slice(0, MAX_EXTRACT_CHARS),
+      chars: Math.min(text.length, MAX_EXTRACT_CHARS),
+      truncated: text.length > MAX_EXTRACT_CHARS,
+    }
+  }
+
+  /** Handle a multipart file upload from the composer, then convert it for Kimi. */
+  async function handleUpload(req, res) {
+    const key = apiKey()
+    if (key === '') return sendJson(res, 409, { error: 'missing-api-key', message: '尚未配置 Kimi API Key' })
+    const contentType = typeof req.headers['content-type'] === 'string' ? req.headers['content-type'] : ''
+    if (!contentType.toLowerCase().startsWith('multipart/form-data')) {
+      return sendJson(res, 400, { error: 'bad-request', message: '上传必须使用 multipart/form-data' })
+    }
+    const raw = await readBuffer(req, MAX_UPLOAD_BYTES + 2 * 1024 * 1024)
+    if (raw === null) {
+      return sendJson(res, 413, { error: 'too-large', message: `文件太大，单个文件上限 ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} MB` })
+    }
+    let form
+    try {
+      form = await new Request('http://kimi.local/upload', {
+        method: 'POST',
+        headers: { 'content-type': contentType },
+        body: raw,
+      }).formData()
+    } catch {
+      return sendJson(res, 400, { error: 'bad-form', message: '无法解析上传内容' })
+    }
+    const file = form.get('file')
+    if (file === null || file === undefined || typeof file === 'string') {
+      return sendJson(res, 400, { error: 'no-file', message: '没有收到文件' })
+    }
+    const bytes = Buffer.from(await file.arrayBuffer())
+    const name = typeof file.name === 'string' && file.name.trim() !== '' ? file.name.trim() : 'file'
+    const mime = typeof file.type === 'string' ? file.type : ''
+    const size = bytes.length
+    if (size === 0) return sendJson(res, 400, { error: 'empty-file', message: '文件是空的' })
+    if (size > MAX_UPLOAD_BYTES) {
+      return sendJson(res, 413, { error: 'too-large', message: `文件太大，单个文件上限 ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} MB` })
+    }
+
+    const uploadId = `up-${randomUUID()}`
+    try {
+      if (IMAGE_MIMES.has(mime) || IMAGE_EXTENSIONS.test(name)) {
+        const fileId = await uploadKimiFile(key, bytes, name, mime, 'image')
+        const attachment = { uploadId, name, mime, size, kind: 'image', fileId }
+        recordUpload(attachment)
+        return sendJson(res, 200, { ok: true, attachment: publicAttachment(attachment) })
+      }
+      // Text and code files are read locally: free, instant, no provider quota.
+      if (TEXT_EXTENSIONS.test(name) || mime.startsWith('text/') || mime === 'application/json') {
+        const clamped = clampExtracted(bytes.toString('utf8'))
+        const attachment = { uploadId, name, mime, size, kind: 'doc', ...clamped }
+        recordUpload(attachment)
+        return sendJson(res, 200, { ok: true, attachment: publicAttachment(attachment) })
+      }
+      if (!DOC_EXTENSIONS.test(name)) {
+        return sendJson(res, 415, {
+          error: 'unsupported-type',
+          message: `暂不支持这个文件类型：${name}。支持图片、文本/代码文件，以及 PDF / Word / Excel / PPT / EPUB 等文档。`,
+        })
+      }
+      // Binary documents go through Moonshot file-extract, then the extracted Markdown is kept locally.
+      const fileId = await uploadKimiFile(key, bytes, name, mime, 'file-extract')
+      let extracted = ''
+      try {
+        const contentResponse = await fetch(`${baseURL()}/files/${encodeURIComponent(fileId)}/content`, {
+          headers: { Authorization: `Bearer ${key}` },
+          signal: AbortSignal.timeout(120_000),
+        })
+        const rawContent = await contentResponse.text()
+        if (!contentResponse.ok) {
+          let detail = rawContent
+          try {
+            detail = providerError(JSON.parse(rawContent), contentResponse.status)
+          } catch {
+            /* keep the raw body */
+          }
+          throw new Error(detail || `文件解析失败（HTTP ${contentResponse.status}）`)
+        }
+        extracted = extractedText(rawContent)
+      } finally {
+        // The extracted text is enough for later turns; release the uploaded copy.
+        try {
+          await fetch(`${baseURL()}/files/${encodeURIComponent(fileId)}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${key}` },
+            signal: AbortSignal.timeout(20_000),
+          })
+        } catch {
+          /* best-effort cleanup */
+        }
+      }
+      if (extracted.trim() === '') throw new Error('Kimi 没有从该文件中提取到文本')
+      const clamped = clampExtracted(extracted)
+      const attachment = { uploadId, name, mime, size, kind: 'doc', ...clamped }
+      recordUpload(attachment)
+      return sendJson(res, 200, { ok: true, attachment: publicAttachment(attachment) })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      return sendJson(res, 502, { error: 'upload-failed', message })
+    }
+  }
+
+  //#endregion
+
   /** Hand a Kimi answer to the live DSH agent as its next user turn. */
   async function handoff(sessionId, text) {
     const agents = ctx.get('agents')
@@ -326,9 +538,43 @@ export function apply(ctx, config = {}) {
       system += `\n\n以下是用户当前 DeepSeek Harness 会话的最近记录，仅供参考，不必逐字复述：\n\n${contextText}`
     }
     messages.push({ role: 'system', content: system })
+
+    // Document attachments become system messages, one per file, as Moonshot
+    // recommends. Only recent messages keep carrying their extracted text.
+    let docBudget = MAX_CONTEXT_DOCS_CHARS
+    let docCount = 0
+    const recent = conversation.messages.slice(-8)
+    for (const message of recent) {
+      if (message.role !== 'user' || !Array.isArray(message.attachments)) continue
+      for (const attachment of message.attachments) {
+        if (attachment.kind !== 'doc') continue
+        const text = typeof attachment.text === 'string' ? attachment.text : ''
+        if (text === '' || docCount >= MAX_CONTEXT_DOCS || docBudget <= 0) continue
+        const slice = text.slice(0, docBudget)
+        docBudget -= slice.length
+        docCount += 1
+        messages.push({
+          role: 'system',
+          content: `以下是用户上传的文件《${attachment.name}》的内容${attachment.truncated === true ? '（已截断）' : ''}：\n\n${slice}`,
+        })
+      }
+    }
+
     for (const message of conversation.messages.slice(-24)) {
       if (message.role !== 'user' && message.role !== 'assistant') continue
-      messages.push({ role: message.role, content: message.text })
+      const images = message.role === 'user' && Array.isArray(message.attachments)
+        ? message.attachments.filter(attachment => attachment.kind === 'image' && typeof attachment.fileId === 'string')
+        : []
+      if (images.length > 0) {
+        const parts = images.map(attachment => ({
+          type: 'image_url',
+          image_url: { url: `ms://${attachment.fileId}` },
+        }))
+        if (message.text.trim() !== '') parts.push({ type: 'text', text: message.text })
+        messages.push({ role: 'user', content: parts })
+      } else {
+        messages.push({ role: message.role, content: message.text })
+      }
     }
     return messages
   }
@@ -527,7 +773,19 @@ export function apply(ctx, config = {}) {
     const body = await readJson(req)
     if (body === null) return sendJson(res, 400, { error: 'bad-json', message: '请求体不是合法 JSON' })
     const text = typeof body.text === 'string' ? body.text.trim() : ''
-    if (text === '') return sendJson(res, 400, { error: 'empty-message', message: '消息不能为空' })
+    const uploadIds = Array.isArray(body.attachments)
+      ? body.attachments.filter(id => typeof id === 'string').slice(0, MAX_ATTACHMENTS)
+      : []
+    const attachments = []
+    for (const uploadId of uploadIds) {
+      const upload = uploads.get(uploadId)
+      if (upload === undefined) continue
+      const { uploadId: _uploadId, ...rest } = upload
+      attachments.push({ ...rest, id: `att-${randomUUID()}` })
+    }
+    if (text === '' && attachments.length === 0) {
+      return sendJson(res, 400, { error: 'empty-message', message: '消息不能为空' })
+    }
     const key = apiKey()
     if (key === '') return sendJson(res, 409, { error: 'missing-api-key', message: '尚未配置 Kimi API Key' })
 
@@ -542,7 +800,7 @@ export function apply(ctx, config = {}) {
     const useContext = body.useContext === true
     const brief = useContext && typeof body.sessionId === 'string' ? await sessionBrief(body.sessionId) : { text: '', count: 0 }
 
-    appendMessage(conversation, { role: 'user', text, source: 'user', model: chosen })
+    appendMessage(conversation, { role: 'user', text, source: 'user', model: chosen, attachments })
     save()
 
     const messages = buildMessages(conversation, brief.text)
@@ -760,7 +1018,7 @@ export function apply(ctx, config = {}) {
         const id = new URL(req.url ?? '/', 'http://local').searchParams.get('id') ?? ''
         const conversation = findConversation(id)
         if (conversation === undefined) return sendJson(res, 404, { error: 'not-found', message: '对话不存在' })
-        return sendJson(res, 200, { conversation })
+        return sendJson(res, 200, { conversation: publicConversation(conversation) })
       }
       if (pathname === `${PREFIX}/conversation` && req.method === 'POST') {
         const body = (await readJson(req)) ?? {}
@@ -786,6 +1044,7 @@ export function apply(ctx, config = {}) {
         return sendJson(res, 200, { ok: true, activeId: state.activeId, conversations: summaries() })
       }
       if (pathname === `${PREFIX}/chat` && req.method === 'POST') return await handleChat(req, res)
+      if (pathname === `${PREFIX}/upload` && req.method === 'POST') return await handleUpload(req, res)
       if (pathname === `${PREFIX}/sessions` && req.method === 'GET') {
         const url = new URL(req.url ?? '/', 'http://local')
         const query = (url.searchParams.get('query') ?? '').trim().toLowerCase()
@@ -861,6 +1120,22 @@ async function readJson(req, limit = 1_000_000) {
     }
     if (chunks.length === 0) return null
     return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  } catch {
+    return null
+  }
+}
+
+/** Read a request body into a Buffer; null when it exceeds the ceiling. */
+async function readBuffer(req, limit) {
+  const chunks = []
+  let size = 0
+  try {
+    for await (const chunk of req) {
+      size += chunk.length
+      if (size > limit) return null
+      chunks.push(chunk)
+    }
+    return Buffer.concat(chunks)
   } catch {
     return null
   }

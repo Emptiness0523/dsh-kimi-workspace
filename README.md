@@ -34,6 +34,16 @@ Kimi 生成过程中可以切到别的会话/面板：请求会在 Host 继续�
 
 生成中继续按 Enter 或点发送不会丢消息：它会进入**排队**，等当前这条说完自动按顺序发出。输入框上方会显示排队条（第几条、预览、清空），某条排队消息发送失败时会退回队列并暂停，点「继续」恢复。
 
+## 发文件
+
+输入框左侧的回形针按钮（一次最多 8 个，单文件 ≤ 40 MB）：
+
+- **图片**（png / jpg / gif / webp / bmp / heic / heif）：上传到 Moonshot Files（`purpose=image`），以 `ms://<file_id>` 作为视觉输入发给 Kimi（`kimi-k3` / `kimi-k3.1-pro` 支持图片理解）。
+- **文本 / 代码文件**（txt、md、csv、json、yaml、js、ts、py、go、html 等）：直接在本机读取为文字，不占 Kimi 文件配额。
+- **PDF / Word / Excel / PPT / EPUB / MOBI** 等：上传 Moonshot `purpose=file-extract`，取回抽取的 Markdown 后**立即删除**服务端文件，抽取文本保存在本机会话里。
+- 文档内容会以独立的 system message 进入上下文（近 4 个文件、约 16 万字符上限）；图片在后续追问中继续以文件 ID 引用。历史消息里只保留文件名等元数据，不把长篇抽取文本塞进浏览器。
+- 附件可以随文本一起发送，也支持“只发文件不写字”；排队中的消息也会带着附件。失败时会在附件条上提示原因。
+
 ## 设置
 
 - **API Key**：Moonshot 开放平台（`platform.moonshot.cn`）。

@@ -20,6 +20,7 @@ window.__ModuleLoader__.load({
     const PREFIX = '/kimi-workspace'
     const NS = 'kimi-workspace'
     const STYLE_ID = 'dsh-kimi-workspace-style'
+    const MAX_PENDING_FILES = 8
 
     //#region locales
     const zh = {
@@ -69,6 +70,16 @@ window.__ModuleLoader__.load({
       'chat.error': '这次请求失败了：{message}',
       'chat.stopped': '已停止生成',
       'chat.inputLabel': '给 Kimi 的消息',
+      'chat.attach': '添加文件',
+      'chat.attachTip': '添加文件：图片交给 Kimi 视觉理解；文档会提取文字作为上下文',
+      'chat.uploading': '上传中…',
+      'chat.uploadFailed': '文件上传失败：{name}（{message}）',
+      'chat.tooManyFiles': '一次最多添加 8 个文件',
+      'chat.waitUpload': '等文件上传完成再发送',
+      'chat.removeFile': '移除文件',
+      'file.image': '图片',
+      'file.doc': '文档',
+      'file.truncated': '已截断',
       'msg.you': '你',
       'msg.dshCall': 'DSH 调用',
       'msg.failed': '未完成',
@@ -171,6 +182,16 @@ window.__ModuleLoader__.load({
       'chat.error': 'This request failed: {message}',
       'chat.stopped': 'Generation stopped',
       'chat.inputLabel': 'Message to Kimi',
+      'chat.attach': 'Attach files',
+      'chat.attachTip': 'Attach files: images go to Kimi vision; documents are converted to text context',
+      'chat.uploading': 'Uploading…',
+      'chat.uploadFailed': 'Upload failed: {name} ({message})',
+      'chat.tooManyFiles': 'Up to 8 files at a time',
+      'chat.waitUpload': 'Wait for the upload to finish',
+      'chat.removeFile': 'Remove file',
+      'file.image': 'image',
+      'file.doc': 'document',
+      'file.truncated': 'truncated',
       'msg.you': 'You',
       'msg.dshCall': 'DSH call',
       'msg.failed': 'Incomplete',
@@ -327,12 +348,12 @@ window.__ModuleLoader__.load({
         this.emit({ type: 'end', outcome })
         if (this.pageVisible === false) toastRuntime.push(outcome)
       },
-      enqueue(text) {
-        this.queue = [...this.queue, { id: `kw-q-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, text }]
+      enqueue(text, attachments = []) {
+        this.queue = [...this.queue, { id: `kw-q-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, text, attachments: Array.isArray(attachments) ? attachments : [] }]
         this.emit({ type: 'queue' })
       },
-      enqueueFront(text) {
-        this.queue = [{ id: `kw-q-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, text }, ...this.queue]
+      enqueueFront(text, attachments = []) {
+        this.queue = [{ id: `kw-q-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, text, attachments: Array.isArray(attachments) ? attachments : [] }, ...this.queue]
         this.emit({ type: 'queue' })
       },
       dequeue() {
@@ -435,6 +456,12 @@ window.__ModuleLoader__.load({
       return h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': true },
         h('path', { d: 'M20 14.6A8.2 8.2 0 0 1 9.4 4 8.4 8.4 0 1 0 20 14.6Z', fill: 'currentColor' }))
     }
+
+    function ClipIcon(props) {
+      const size = props && props.size ? props.size : 13
+      return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+        h('path', { d: 'M20.5 11.5l-8.1 8.1a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8' }))
+    }
     //#endregion
 
     /** Render plain text with fenced code blocks preserved. */
@@ -477,6 +504,15 @@ window.__ModuleLoader__.load({
             message.source === 'dsh-tool' ? h('span', { className: 'kw-tag' }, t('msg.dshCall')) : null,
             message.error ? h('span', { className: 'kw-tag kw-tag-error' }, t('msg.failed')) : null),
           h(MessageBody, { text: message.text }),
+          Array.isArray(message.attachments) && message.attachments.length > 0
+            ? h('div', { className: 'kw-attachments' }, message.attachments.map((attachment, index) => h('span', {
+                key: attachment.id || `${attachment.name}-${index}`,
+                className: 'kw-attachment',
+                title: attachment.name,
+              },
+              h(ClipIcon), h('span', { className: 'kw-attachment-name' }, attachment.name),
+              attachment.truncated === true ? h('span', { className: 'kw-attachment-note' }, t('file.truncated')) : null)))
+            : null,
           assistant
             ? h('div', { className: 'kw-msg-actions' },
                 h('button', {
@@ -649,6 +685,14 @@ window.__ModuleLoader__.load({
       return flat.length > max ? `${flat.slice(0, max)}…` : flat
     }
 
+    /** Human-friendly size for attachment chips. */
+    function formatBytes(bytes) {
+      if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return ''
+      if (bytes < 1024) return `${bytes} B`
+      if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
+      return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+    }
+
     let instanceSeq = 0
 
     function KimiWorkspace() {
@@ -675,11 +719,13 @@ window.__ModuleLoader__.load({
       const [pickerQuery, setPickerQuery] = useState('')
       const [pickerItems, setPickerItems] = useState([])
       const [pickerLoading, setPickerLoading] = useState(false)
+      const [pendingFiles, setPendingFiles] = useState([])
       const abortRef = useRef(null)
       const scrollRef = useRef(null)
       const loadingRef = useRef(false)
       const flushingRef = useRef(false)
       const sendTextRef = useRef(null)
+      const fileInputRef = useRef(null)
       const instanceRef = useRef(0)
       if (instanceRef.current === 0) instanceRef.current = ++instanceSeq
       const mountedRef = useRef(true)
@@ -844,6 +890,35 @@ window.__ModuleLoader__.load({
         setPickerQuery('')
       }
 
+      /** Upload chosen files to the Host; images become Kimi vision inputs, documents extracted text. */
+      const uploadFiles = async fileList => {
+        const files = Array.from(fileList ?? [])
+        if (files.length === 0) return
+        if (pendingFiles.length + files.length > MAX_PENDING_FILES) setNotice(t('chat.tooManyFiles'))
+        const room = Math.max(0, MAX_PENDING_FILES - pendingFiles.length)
+        for (const file of files.slice(0, room)) {
+          const localId = `up-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+          setPendingFiles(prev => [...prev, { localId, name: file.name, size: file.size, mime: file.type || '', kind: '', status: 'uploading' }])
+          try {
+            const form = new FormData()
+            form.append('file', file, file.name)
+            const response = await fetch(`${PREFIX}/upload`, { method: 'POST', body: form })
+            const payload = await response.json().catch(() => null)
+            if (!response.ok) throw new WorkspaceError(payload && payload.message ? payload.message : `HTTP ${response.status}`, response.status)
+            setPendingFiles(prev => prev.map(entry => entry.localId === localId ? { ...entry, ...payload.attachment, localId, status: 'ready' } : entry))
+          } catch (failure) {
+            const message = failure.message || String(failure)
+            setPendingFiles(prev => prev.map(entry => entry.localId === localId ? { ...entry, localId, status: 'error', error: message } : entry))
+            setNotice(t('chat.uploadFailed', { name: file.name, message }))
+          }
+        }
+        if (fileInputRef.current !== null) fileInputRef.current.value = ''
+      }
+
+      const removePendingFile = localId => {
+        setPendingFiles(prev => prev.filter(entry => entry.localId !== localId))
+      }
+
       const saveModel = async nextModel => {
         setModel(nextModel)
         try {
@@ -859,14 +934,23 @@ window.__ModuleLoader__.load({
       }
 
       /** Send one message; returns true on completion, false on failure/abort. */
-      const sendText = async text => {
-        if (text.trim() === '') return true
+      const sendText = async (text, attachmentFiles = []) => {
+        if (text.trim() === '' && attachmentFiles.length === 0) return true
         const target = active === null ? { id: '', title: '新对话', messages: [] } : active
         const instanceId = instanceRef.current
         setSending(true)
         setStreamText('')
         setStreamReasoning('')
-        setActive({ ...target, messages: [...target.messages, { id: `local-${Date.now()}`, role: 'user', text, at: Date.now() }] })
+        const localAttachments = attachmentFiles.map(file => ({
+          id: file.localId || file.id || `att-${Date.now()}`,
+          name: file.name,
+          mime: file.mime || '',
+          size: file.size || 0,
+          kind: file.kind,
+          chars: file.chars,
+          truncated: file.truncated === true,
+        }))
+        setActive({ ...target, messages: [...target.messages, { id: `local-${Date.now()}`, role: 'user', text, at: Date.now(), attachments: localAttachments }] })
         const controller = new AbortController()
         abortRef.current = controller
         let collected = ''
@@ -883,6 +967,7 @@ window.__ModuleLoader__.load({
               model,
               useContext: snapshot !== null && snapshot.useContext === true,
               sessionId: contextSessionId,
+              attachments: attachmentFiles.map(file => file.uploadId).filter(id => typeof id === 'string'),
             }),
           })
           if (!response.ok) {
@@ -956,15 +1041,22 @@ window.__ModuleLoader__.load({
       /** Queue the draft while Kimi is generating, otherwise send it now. */
       const send = () => {
         const text = draft.trim()
-        if (text === '') return
+        const readyFiles = pendingFiles.filter(entry => entry.status === 'ready')
+        const uploading = pendingFiles.some(entry => entry.status === 'uploading')
+        if (text === '' && readyFiles.length === 0) return
+        if (uploading) {
+          setNotice(t('chat.waitUpload'))
+          return
+        }
         setDraft('')
+        setPendingFiles([])
         runtime.resume()
         if (sending || remotePending || runtime.pending !== null) {
-          runtime.enqueue(text)
+          runtime.enqueue(text, readyFiles)
           setNotice(t('notice.queued'))
           return
         }
-        void sendText(text)
+        void sendText(text, readyFiles)
       }
 
       // One in-flight answer at a time: when it settles, send the next queued
@@ -979,10 +1071,10 @@ window.__ModuleLoader__.load({
         if (next === undefined || sendTextRef.current === null) return
         flushingRef.current = true
         runtime.dequeue()
-        void Promise.resolve(sendTextRef.current(next.text))
+        void Promise.resolve(sendTextRef.current(next.text, next.attachments || []))
           .then(ok => {
             if (ok === false) {
-              runtime.enqueueFront(next.text)
+              runtime.enqueueFront(next.text, next.attachments || [])
               runtime.paused = true
               runtime.emit({ type: 'queue' })
             }
@@ -1070,6 +1162,8 @@ window.__ModuleLoader__.load({
       const activeMessages = active === null ? [] : active.messages
       const contextEnabled = snapshot !== null && snapshot.useContext === true
       const statusWarning = configured && snapshot !== null && snapshot.modelsSource === 'fallback' && snapshot.modelsError !== ''
+      const readyFileCount = pendingFiles.filter(entry => entry.status === 'ready').length
+      const uploadingFiles = pendingFiles.some(entry => entry.status === 'uploading')
       return h('div', { className: 'kw-page' },
         h('header', { className: 'kw-page-head' },
           h('span', { className: 'kw-page-logo' }, h(LogoIcon, { size: 20 })),
@@ -1183,11 +1277,33 @@ window.__ModuleLoader__.load({
                                   ? t('queue.paused')
                                   : queued.length === 0
                                     ? ''
-                                    : t('queue.label', { count: queued.length, first: previewText(queued[0].text) })),
+                                    : t('queue.label', { count: queued.length, first: previewText(queued[0].text) || (queued[0].attachments || []).map(entry => entry.name).join('、') })),
                               paused
                                 ? h('button', { type: 'button', className: 'kw-queue-action', onClick: () => runtime.resume() }, t('queue.resume'))
                                 : null,
                               h('button', { type: 'button', className: 'kw-queue-action', onClick: () => runtime.clearQueue() }, t('queue.clear')))
+                          : null,
+                        pendingFiles.length > 0
+                          ? h('div', { className: 'kw-pending-files' }, pendingFiles.map(entry => h('span', {
+                              key: entry.localId,
+                              className: `kw-pending-file is-${entry.status}`,
+                              title: entry.error || entry.name,
+                            },
+                            entry.status === 'uploading' ? h('span', { className: 'kw-spinner' }) : h(ClipIcon, { size: 12 }),
+                            h('span', { className: 'kw-pending-name' }, entry.name),
+                            entry.status === 'ready'
+                              ? h('span', { className: 'kw-pending-meta' },
+                                  `${entry.kind === 'image' ? t('file.image') : t('file.doc')}${entry.chars ? ` · ${entry.chars}` : ''} · ${formatBytes(entry.size)}`)
+                              : null,
+                            entry.status === 'uploading' ? h('span', { className: 'kw-pending-meta' }, t('chat.uploading')) : null,
+                            entry.status === 'error' ? h('span', { className: 'kw-pending-meta kw-pending-error' }, '!') : null,
+                            h('button', {
+                              type: 'button',
+                              className: 'kw-pending-remove',
+                              title: t('chat.removeFile'),
+                              'aria-label': t('chat.removeFile'),
+                              onClick: () => removePendingFile(entry.localId),
+                            }, '×'))))
                           : null,
                         h('div', { className: 'kw-composer-box' },
                           h('textarea', {
@@ -1205,6 +1321,20 @@ window.__ModuleLoader__.load({
                             },
                           }),
                           h('div', { className: 'kw-composer-row' },
+                            h('button', {
+                              type: 'button',
+                              className: 'kw-attach',
+                              title: t('chat.attachTip'),
+                              'aria-label': t('chat.attach'),
+                              onClick: () => { if (fileInputRef.current !== null) fileInputRef.current.click() },
+                            }, h(ClipIcon, { size: 15 })),
+                            h('input', {
+                              ref: fileInputRef,
+                              type: 'file',
+                              multiple: true,
+                              style: { display: 'none' },
+                              onChange: event => { void uploadFiles(event.target.files) },
+                            }),
                             h('button', {
                               type: 'button',
                               className: `kw-context${contextEnabled ? ' is-on' : ''}`,
@@ -1241,7 +1371,7 @@ window.__ModuleLoader__.load({
                             h('span', { className: 'kw-spacer' }),
                             sending
                               ? h(React.Fragment, null,
-                                  draft.trim() === ''
+                                  draft.trim() === '' && readyFileCount === 0
                                     ? null
                                     : h('button', {
                                         type: 'button',
@@ -1252,7 +1382,7 @@ window.__ModuleLoader__.load({
                               : h('button', {
                                   type: 'button',
                                   className: 'kw-send',
-                                  disabled: draft.trim() === '',
+                                  disabled: (draft.trim() === '' && readyFileCount === 0) || uploadingFiles,
                                   onClick: () => { void send() },
                                 }, h(SendIcon), h('span', null, remotePending ? t('chat.queue') : t('chat.send'))))))))),
         h('footer', { className: 'kw-statusbar' },
@@ -1469,6 +1599,24 @@ window.__ModuleLoader__.load({
 .kw-notice{max-width:760px;margin:0 auto 6px;padding:6px 10px;border-radius:8px;font-size:11.5px;
   color:var(--dsw-alias-label-secondary,#c5c5cc);background:color-mix(in srgb,var(--dsw-alias-brand-primary,#7c8cf8) 12%,transparent)}
 .kw-notice-global{margin:8px 20px 0;max-width:none}
+.kw-attach{display:inline-flex;align-items:center;justify-content:center;flex:none;width:26px;height:26px;padding:0;border-radius:7px;border:0;background:transparent;color:var(--dsw-alias-label-secondary,#a9a9b3);cursor:pointer}
+.kw-attach:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary,#eee) 9%,transparent);color:var(--dsw-alias-label-primary,#eee)}
+.kw-pending-files{display:flex;flex-wrap:wrap;gap:6px;max-width:760px;margin:0 auto 6px}
+.kw-pending-file{display:inline-flex;align-items:center;gap:5px;max-width:300px;padding:4px 6px 4px 8px;border-radius:8px;font-size:10.5px;
+  border:1px solid var(--dsw-alias-border-l2,rgba(255,255,255,.16));color:var(--dsw-alias-label-secondary,#b6b6bd);
+  background:color-mix(in srgb,var(--dsw-alias-bg-layer-2,#232329) 55%,transparent)}
+.kw-pending-file.is-error{border-color:var(--dsw-alias-state-error-primary,#e5484d);color:var(--dsw-alias-state-error-primary,#ff8a8f)}
+.kw-pending-name{max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-primary,#eee)}
+.kw-pending-meta{white-space:nowrap}
+.kw-pending-error{color:var(--dsw-alias-state-error-primary,#ff8a8f)}
+.kw-pending-remove{flex:none;width:16px;height:16px;padding:0;border:0;border-radius:4px;background:transparent;color:var(--dsw-alias-label-secondary,#9a9aa4);font-size:11px;line-height:1;cursor:pointer}
+.kw-pending-remove:hover{background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#e5484d) 18%,transparent);color:var(--dsw-alias-state-error-primary,#ff8a8f)}
+.kw-attachments{display:flex;flex-wrap:wrap;gap:5px;margin-top:2px}
+.kw-attachment{display:inline-flex;align-items:center;gap:4px;max-width:280px;padding:2px 7px;border-radius:6px;font-size:10.5px;
+  border:1px solid var(--dsw-alias-border-l1,rgba(255,255,255,.12));color:var(--dsw-alias-label-secondary,#b6b6bd);
+  background:color-mix(in srgb,var(--dsw-alias-label-primary,#eee) 5%,transparent)}
+.kw-attachment-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kw-attachment-note{font-size:9px;color:var(--dsw-alias-state-warn-primary,#e3b341)}
 .kw-queue{display:flex;align-items:center;gap:8px;max-width:760px;margin:0 auto 6px;padding:5px 8px 5px 10px;border-radius:9px;
   font-size:10.5px;color:var(--dsw-alias-label-secondary,#a9a9b3);
   border:1px dashed color-mix(in srgb,var(--dsw-alias-brand-primary,#7c8cf8) 40%,transparent);
