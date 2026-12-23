@@ -1,9 +1,9 @@
 {
   "name": "dsh-kimi-workspace",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "private": true,
   "type": "module",
-  "description": "A Kimi (Moonshot) workspace in the DSH left Sidebar: a labeled navigation row opens a full workspace page with saved conversations, streaming chat, and a two-way handoff with the running DSH agent.",
+  "description": "A Kimi (Moonshot) workspace in the DSH left Sidebar with saved conversations, streaming chat, file attachments, a two-way handoff with the running DSH agent, and Kimi models added to the DSH model picker.",
   "license": "MIT",
   "author": "Emptiness0523",
   "repository": {

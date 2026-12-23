@@ -10,7 +10,7 @@
 2. 在 DSH 的 **设置 → 插件 → 添加插件** 中选择这个目录（或使用 `plugin_manager` 的 `install_bundle` 指向该目录）。
 3. 启用后左侧栏出现「Kimi 工作区」，点开按提示填 Moonshot API Key。
 
-要求 DSH 提供左侧栏全局面板扩展位（`sidebar.panellist` + `main`），本插件在 `0.2.2-rc.5` 桌面版上开发验证。
+要求 DSH 提供左侧栏全局面板扩展位（`sidebar.panellist` + `main`），本插件在 `0.2.2-rc.5` 与 `0.3.0-rc.4` 桌面版上验证过。
 
 ## 打开方式
 
@@ -44,6 +44,15 @@ Kimi 生成过程中可以切到别的会话/面板：请求会在 Host 继续�
 - 文档内容会以独立的 system message 进入上下文（近 4 个文件、约 16 万字符上限）；图片在后续追问中继续以文件 ID 引用。历史消息里只保留文件名等元数据，不把长篇抽取文本塞进浏览器。
 - 附件可以随文本一起发送，也支持“只发文件不写字”；排队中的消息也会带着附件。失败时会在附件条上提示原因。
 
+## 模型选择里的 Kimi（DSH 主模型）
+
+本 bundle 除了 Kimi 工作区，还会通过 DSH 自带的 `@deepseek-ai/dsh-llm-pi-ai/provider` 挂一条 Kimi 路由，所以 **DSH 的模型选择器 / 设置 → 模型** 里会多出一个 **Kimi (Moonshot)** 提供商，可以像 DeepSeek 一样作为主对话或子智能体的模型：
+
+- 路由 id：`moonshotai-cn`（pi-ai 内置目录，接口 `https://api.moonshot.cn/v1`，OpenAI 兼容协议）。
+- 可选模型：`kimi-k3.1-pro`、`kimi-k3.1-pro-highspeed`、`kimi-k3`（按账号 `/models` 实际可用列表填写）。
+- 密钥：走 DSH 凭据引用 `MOONSHOT_API_KEY`（`~/.dsh/.credentials.yaml` 的 `refs`，或环境变量 `MOONSHOT_API_KEY`）。可以在 **设置 → 模型 → Kimi (Moonshot)** 里直接填 Key；工作区的 Key 存在它自己的 `state.json` 里，两处互不影响。
+- 安装/启用本 bundle 后模型即可选；停用 bundle 会同时移除这条 Kimi 路由。
+
 ## 设置
 
 - **API Key**：Moonshot 开放平台（`platform.moonshot.cn`）。
@@ -56,14 +65,15 @@ Kimi 生成过程中可以切到别的会话/面板：请求会在 Host 继续�
 - 对话、所选模型、API Key 保存在本机 `~/.dsh/kimi-workspace/state.json`（Windows 为 `C:\Users\<你>\.dsh\kimi-workspace\state.json`），文件权限尽量设为仅本人可读。
 - Key 以明文保存在该文件里；设置面板提供「清除已保存的 Key」，关闭插件不会自动删除它。
 - 请求只发往你配置的 Moonshot 接口，不经过其他服务；浏览器半侧只在首次设置时把 Key 交给本机 Host，之后不再读取它。
-- 关闭插件会移除侧边栏入口、工作区面板与 `kimi_ask` 工具；已保存的对话与 Key 文件保留。
+- 模型选择里的 Kimi 路由用的是 DSH 凭据库中的 `MOONSHOT_API_KEY`（`~/.dsh/.credentials.yaml`，由 DSH 凭据服务管理并在保存/外部修改后自动重载）；它和工作区 `state.json` 里的 Key 是两份独立记录。
+- 关闭插件会移除侧边栏入口、工作区面板与 `kimi_ask` 工具；已保存的对话与 Key 文件保留。停用整个 bundle 还会移除模型选择里的 Kimi 路由。
 
 ## 文件结构
 
 ```text
 index.js            Host 半侧：Kimi API 代理、会话存储、DSH 会话上下文、交接到智能体、kimi_ask 工具、HTTP 路由
 client.js           Web 半侧：侧边栏入口、工作区面板、流式聊天、排队与完成提示、设置页（React，无构建）
-cordis.patch.yml    Bundle 入口行
+cordis.patch.yml    Bundle 入口行：Kimi 工作区 + Kimi (Moonshot) 模型提供商路由
 package.json        包清单（dsh.bundle / dsh.client / exports）
 locale/{zh,en}.json 插件商店与详情页的标题/描述
 icon.svg            插件图标

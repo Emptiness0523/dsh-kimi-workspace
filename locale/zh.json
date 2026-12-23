@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Kimi 工作区",
-    "description": "在左侧边栏增加一个常驻的「Kimi 工作区」入口（月亮图标，与 Plugins 同级），点开后中间面板显示完整工作区：对话列表、流式回答、API Key 设置，并可与运行中的 DSH 智能体双向交接。可以给 Kimi 发图片和文档（回形针按钮，或直接把文件放进输入区）：图片走 Moonshot 视觉理解，PDF/Office 等文档抽取文字后作为上下文，文本/代码文件本机直读。每条 Kimi 回答都有「交给 DSH」，会把回答作为你的下一条用户消息排给当前智能体继续执行；「带上 DSH 会话」可以从任意 DSH 会话里选一个作为上下文；智能体也能通过 kimi_ask 工具调用 Kimi。请求带着你的 Key 发往配置的 Moonshot 接口；对话与 Key 保存在本机 ~/.dsh/kimi-workspace/state.json（Key 为明文，设置里可清除）。关闭插件会移除入口、面板和该工具。"
+    "description": "在左侧边栏增加一个常驻的「Kimi 工作区」入口（月亮图标，与 Plugins 同级），点开后中间面板显示完整工作区：对话列表、流式回答、API Key 设置，并可与运行中的 DSH 智能体双向交接。可以给 Kimi 发图片和文档（回形针按钮，或直接把文件放进输入区）：图片走 Moonshot 视觉理解，PDF/Office 等文档抽取文字后作为上下文，文本/代码文件本机直读。每条 Kimi 回答都有「交给 DSH」，会把回答作为你的下一条用户消息排给当前智能体继续执行；「带上 DSH 会话」可以从任意 DSH 会话里选一个作为上下文；智能体也能通过 kimi_ask 工具调用 Kimi。请求带着你的 Key 发往配置的 Moonshot 接口；对话与 Key 保存在本机 ~/.dsh/kimi-workspace/state.json（Key 为明文，设置里可清除）。关闭插件会移除入口、面板和该工具。同时在 DSH 的模型选择里加入 Kimi (Moonshot) 提供商（kimi-k3.1-pro / kimi-k3.1-pro-highspeed / kimi-k3，密钥引用 MOONSHOT_API_KEY，可在设置 → 模型里填写）。"
   }
 }

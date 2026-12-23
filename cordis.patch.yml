@@ -1,3 +1,16 @@
 - insert:
     - id: kimi-workspace
       name: dsh-kimi-workspace
+    # Kimi models in the DSH model picker: pi-ai ships the moonshotai-cn
+    # catalog (kimi-k3, kimi-k3.1-pro, kimi-k3.1-pro-highspeed). The key is
+    # resolved from the credential reference below (Models settings can edit it).
+    - id: llm-pi-ai-kimi
+      name: '@deepseek-ai/dsh-llm-pi-ai/provider'
+      config:
+        provider: moonshotai-cn
+        displayName: Kimi (Moonshot)
+        apiKeyEnv: MOONSHOT_API_KEY
+        models:
+          - id: kimi-k3.1-pro
+          - id: kimi-k3.1-pro-highspeed
+          - id: kimi-k3
